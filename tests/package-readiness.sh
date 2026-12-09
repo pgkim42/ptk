@@ -308,7 +308,6 @@ assert_contains docs/roadmap.md "Universal Apple Silicon and Intel release packa
 assert_contains docs/roadmap.md "## v0.1.0 — current release preparation"
 assert_contains docs/roadmap.md "local port-change notification"
 assert_contains docs/roadmap.md "draft GitHub Release"
-assert_contains tests/release-readiness.sh "tests/package-readiness.sh"
 assert_not_contains tests/open-source-readiness.sh "tests/package-readiness.sh"
 assert_file .github/workflows/release-draft.yml
 assert_contains .github/workflows/release-draft.yml "--draft"

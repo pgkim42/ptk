@@ -25,13 +25,16 @@ jobs:
         run: swift build
         working-directory: macos
 
+      - name: Check packaging readiness
+        run: tests/package-readiness.sh
+
       - name: Verify universal release package
         timeout-minutes: 2
         run: scripts/package-release.sh 0.0.0 0
 
   repository-metadata:
     name: Repository metadata
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
 
     steps:
       - name: Check out repository

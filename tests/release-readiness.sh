@@ -105,8 +105,6 @@ assert_contains docs/roadmap.md "manual refresh"
 assert_contains docs/roadmap.md "Out of scope"
 assert_contains docs/roadmap.md "force kill"
 
-assert_file tests/package-readiness.sh
-tests/package-readiness.sh
 assert_file tests/release-publication-readiness-tests.sh
 tests/release-publication-readiness-tests.sh
 

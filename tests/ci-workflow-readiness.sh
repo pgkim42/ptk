@@ -71,6 +71,10 @@ if swift_job:
         len(build_steps) == 1 and re.search(r"^        run: swift build$", build_steps[0].group("body"), re.MULTILINE),
         "active Build package step runs swift build",
     )
+    require(
+        re.search(r"^        run: tests/package-readiness\.sh$", job, re.MULTILINE),
+        "macOS job runs packaging readiness fixtures",
+    )
     package_steps = [step for step in steps if step.group("name") == "Verify universal release package"]
     require(len(package_steps) == 1, "exactly one universal release package step exists")
     if len(package_steps) == 1:
@@ -93,17 +97,27 @@ forbidden = (
 for pattern in forbidden:
     require(re.search(pattern, workflow, re.MULTILINE) is None, f"workflow rejects suppression: {pattern}")
 
-for command in (
-    "tests/open-source-readiness.sh",
-    "tests/release-readiness.sh",
-    "tests/release-publication-readiness.sh",
-    "tests/ci-workflow-readiness.sh",
-):
-    require(command in workflow, f"repository metadata runs {command}")
+metadata_job = re.search(
+    r"^  repository-metadata:\n(?P<body>(?:(?!^  [A-Za-z0-9_-]+:).*\n)*)",
+    workflow + "\n",
+    re.MULTILINE,
+)
+require(metadata_job is not None, "repository metadata job is present")
+if metadata_job:
+    job = metadata_job.group("body")
+    require(re.search(r"^    runs-on: ubuntu-latest$", job, re.MULTILINE), "metadata job uses ubuntu-latest")
+    require("tests/package-readiness.sh" not in job, "metadata job does not run macOS packaging fixtures")
+    require("GH_TOKEN: ${{ github.token }}" in job, "publication check receives the GitHub token")
+    for command in (
+        "tests/open-source-readiness.sh",
+        "tests/release-readiness.sh",
+        "tests/release-publication-readiness.sh",
+        "tests/ci-workflow-readiness.sh",
+    ):
+        require(command in job, f"repository metadata runs {command}")
 require("uses: actions/checkout@v6.0.2" in workflow, "workflow uses the pinned checkout action")
 require("uses: actions/checkout@v4" not in workflow, "workflow does not use checkout v4")
 require(re.search(r"\bxcodebuild\b", workflow) is None, "workflow does not run xcodebuild")
-require("GH_TOKEN: ${{ github.token }}" in workflow, "publication check receives the GitHub token")
 
 draft = Path(".github/workflows/release-draft.yml").read_text()
 require('tags:' in draft and '"v[0-9]+.[0-9]+.[0-9]+"' in draft, "draft workflow is tag-triggered")
