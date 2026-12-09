@@ -271,6 +271,26 @@ import Testing
         #expect(killCalls.value == 0)
     }
 
+    @Test func pendingConfirmationCannotSwitchToAnotherProcess() async {
+        let terminatedPorts = LockedBox([UInt16]())
+        let controller = MenuBarController(
+            settings: AppSettings(store: InMemorySettingsStore()),
+            portScanWorker: { _ in [] },
+            serviceSnapshotWorker: { _ in ServiceSnapshot(statuses: []) },
+            killWorker: { target in terminatedPorts.withValue { $0.append(target.port) } }
+        )
+        defer { controller.stop() }
+        let first = KillTarget(port: 3000, pid: 100, processName: "node", startTime: fixtureStartTime)
+        let second = KillTarget(port: 5173, pid: 200, processName: "vite", startTime: fixtureStartTime)
+
+        controller.viewModel.requestKill(first)
+        controller.viewModel.requestKill(second)
+        controller.viewModel.confirmKill()
+
+        #expect(await eventually { !controller.viewModel.isTerminatingProcess })
+        #expect(terminatedPorts.value == [3000])
+    }
+
     @Test func stoppingDuringObservationCancelsWorkerAndClearsStatus() async {
         let started = LockedBox(false)
         let cancelled = LockedBox(false)

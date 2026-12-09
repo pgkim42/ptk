@@ -153,6 +153,7 @@ public struct PortScanner: Sendable {
 
     public func scan(ports: [UInt16]) -> [PortStatus] {
         let snapshotResult = Result { try lookup.listeningSnapshot() }
+        let listeningPortsByPID = (try? snapshotResult.get())?.listeningPortsByPID() ?? [:]
 
         return ports.map { port in
             guard connector.isListeningOnLocalhost(port: port, timeout: timeout) else {
@@ -166,7 +167,18 @@ public struct PortScanner: Sendable {
             case .failure(let error):
                 resolvedIdentityState = .unavailable(.lookupFailed(message: String(describing: error)))
             }
-            return PortStatus(port: port, isOpen: true, identityState: resolvedIdentityState)
+            let otherListeningPorts: [UInt16]
+            if case .verified(let identity) = resolvedIdentityState {
+                otherListeningPorts = listeningPortsByPID[identity.pid, default: []].filter { $0 != port }
+            } else {
+                otherListeningPorts = []
+            }
+            return PortStatus(
+                port: port,
+                isOpen: true,
+                identityState: resolvedIdentityState,
+                otherListeningPorts: otherListeningPorts
+            )
         }
     }
 
@@ -191,5 +203,22 @@ public struct PortScanner: Sendable {
         } catch {
             return .unavailable(.lookupFailed(message: String(describing: error)))
         }
+    }
+}
+
+private extension LsofSnapshot {
+    func listeningPortsByPID() -> [Int: [UInt16]] {
+        var portsByPID: [Int: Set<UInt16>] = [:]
+        for record in records {
+            switch record.trust {
+            case .verifiedLoopbackCompatible, .untrusted(reason: .remoteOrInterfaceOnly):
+                if let pid = record.pid, let port = record.port {
+                    portsByPID[pid, default: []].insert(port)
+                }
+            case .untrusted:
+                continue
+            }
+        }
+        return portsByPID.mapValues { $0.sorted() }
     }
 }

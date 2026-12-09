@@ -32,6 +32,7 @@ public struct PortStatus: Equatable, Sendable {
     public let port: UInt16
     public let isOpen: Bool
     public let identityState: PortIdentityState?
+    private let otherListeningPorts: [UInt16]
 
     public var verifiedIdentity: VerifiedProcessIdentity? {
         guard case .verified(let identity) = identityState else { return nil }
@@ -61,7 +62,7 @@ public struct PortStatus: Equatable, Sendable {
 
     public var killTarget: KillTarget? {
         guard let identity = verifiedIdentity else { return nil }
-        return KillTarget(port: port, identity: identity)
+        return KillTarget(port: port, identity: identity, otherListeningPorts: otherListeningPorts)
     }
 
     public init(
@@ -69,11 +70,16 @@ public struct PortStatus: Equatable, Sendable {
         isOpen: Bool,
         identityState: PortIdentityState?
     ) {
+        self.init(port: port, isOpen: isOpen, identityState: identityState, otherListeningPorts: [])
+    }
+
+    init(port: UInt16, isOpen: Bool, identityState: PortIdentityState?, otherListeningPorts: [UInt16]) {
         self.port = port
         self.isOpen = isOpen
         self.identityState = isOpen
             ? identityState ?? .unavailable(.noVerifiedListener)
             : nil
+        self.otherListeningPorts = otherListeningPorts
     }
 
     init(

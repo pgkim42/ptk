@@ -173,6 +173,31 @@ import Testing
         #expect(runner.calls.contains { $0.0 == "ps" } == false)
     }
 
+    @Test func killTargetListsOnlyOtherListeningPortsOfSameProcessIncludingUnwatchedPorts() throws {
+        let runner = FakeProcessRunner()
+        runner.results["lsof -nP -iTCP -sTCP:LISTEN"] = ProcessRunResult(
+            exitCode: 0,
+            stdout: """
+            node 111 me 1u IPv4 0x1 0t0 TCP 127.0.0.1:3000 (LISTEN)
+            node 111 me 2u IPv4 0x2 0t0 TCP 127.0.0.1:9000 (LISTEN)
+            node 111 me 3u IPv6 0x3 0t0 TCP [::1]:9000 (LISTEN)
+            node 111 me 4u IPv4 0x4 0t0 TCP 192.168.1.10:5432 (LISTEN)
+            node 111 me 5u IPv4 0x5 0t0 TCP 127.0.0.1:8080->127.0.0.1:8081 (ESTABLISHED)
+            other 222 me 1u IPv4 0x6 0t0 TCP 127.0.0.1:7000 (LISTEN)
+            """
+        )
+        runner.results["ps -p 111 -o comm="] = ProcessRunResult(exitCode: 0, stdout: "node\n")
+        let scanner = PortScanner(
+            connector: FakeSocketConnector(openPorts: [3000]),
+            lookup: ProcessLookup(runner: runner, startTime: { _ in fixtureStartTime })
+        )
+
+        let status = try #require(scanner.scan(ports: [3000]).first)
+        let target = try #require(status.killTarget)
+
+        #expect(target.otherListeningPorts == [5432, 9000])
+    }
+
     @Test func ambiguousListenersMapSortedPIDsWithoutIdentity() {
         let runner = FakeProcessRunner()
         runner.results["lsof -nP -iTCP -sTCP:LISTEN"] = ProcessRunResult(

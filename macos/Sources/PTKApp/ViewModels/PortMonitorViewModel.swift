@@ -413,7 +413,7 @@ final class PortMonitorViewModel: ObservableObject {
     }
 
     func requestKill(_ target: KillTarget) {
-        guard !isTerminatingProcess else { return }
+        guard !isTerminatingProcess, killConfirmationTarget == nil else { return }
         killConfirmationTarget = target
         killErrorMessage = nil
         killStatusMessage = nil

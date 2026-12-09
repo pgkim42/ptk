@@ -39,7 +39,13 @@ struct ContentView: View {
                 viewModel.cancelKill()
             }
         } message: { target in
-            Text(verbatim: "Port \(target.port), PID \(target.pid), \(target.processName)를 종료합니다.")
+            let message = "포트 \(target.port)를 사용하는 \(target.processName)(PID \(target.pid))을 종료합니다."
+            if target.otherListeningPorts.isEmpty {
+                Text(verbatim: message)
+            } else {
+                let ports = target.otherListeningPorts.map(String.init).joined(separator: ", ")
+                Text(verbatim: "\(message)\n다른 TCP 포트(\(ports))도 함께 닫힐 수 있습니다.")
+            }
         }
         .alert(
             "종료 결과 확인",

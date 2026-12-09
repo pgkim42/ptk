@@ -4,13 +4,15 @@ import Foundation
 public struct KillTarget: Equatable, Sendable {
     public let port: UInt16
     public let identity: VerifiedProcessIdentity
+    public let otherListeningPorts: [UInt16]
 
     public var pid: Int { identity.pid }
     public var processName: String { identity.processName }
 
-    init(port: UInt16, identity: VerifiedProcessIdentity) {
+    init(port: UInt16, identity: VerifiedProcessIdentity, otherListeningPorts: [UInt16] = []) {
         self.port = port
         self.identity = identity
+        self.otherListeningPorts = otherListeningPorts
     }
 
     init(port: UInt16, pid: Int, processName: String, startTime: ProcessStartTime) {
