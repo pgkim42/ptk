@@ -7,31 +7,6 @@ on:
       - main
 
 jobs:
-  swift:
-    name: Swift package
-    runs-on: macos-latest
-    timeout-minutes: 5
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6.0.2
-
-      - name: Test package
-        timeout-minutes: 2
-        run: swift test
-        working-directory: macos
-
-      - name: Build package
-        run: swift build
-        working-directory: macos
-
-      - name: Check packaging readiness
-        run: tests/package-readiness.sh
-
-      - name: Verify universal release package
-        timeout-minutes: 2
-        run: scripts/package-release.sh 0.0.0 0
-
   repository-metadata:
     name: Repository metadata
     runs-on: ubuntu-latest

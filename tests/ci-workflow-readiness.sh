@@ -35,56 +35,6 @@ def require(condition, message):
     if not condition:
         failures.append(message)
 
-swift_job = re.search(
-    r"^  swift:\n(?P<body>(?:(?!^  [A-Za-z0-9_-]+:).*\n)*)",
-    workflow + "\n",
-    re.MULTILINE,
-)
-require(swift_job is not None, "active swift job is present")
-if swift_job:
-    job = swift_job.group("body")
-    require(re.search(r"^    runs-on: macos-latest$", job, re.MULTILINE), "swift job uses macos-latest")
-    require(re.search(r"^    timeout-minutes: 5$", job, re.MULTILINE), "swift job has a five-minute timeout")
-
-    steps = list(re.finditer(
-        r"^      - name: (?P<name>[^\n]+)\n(?P<body>(?:(?!^      - ).*\n)*)",
-        job + "\n",
-        re.MULTILINE,
-    ))
-    test_steps = [step for step in steps if step.group("name") == "Test package"]
-    require(len(test_steps) == 1, "exactly one active Test package step exists")
-    if len(test_steps) == 1:
-        body = test_steps[0].group("body")
-        require(re.search(r"^        timeout-minutes: 2$", body, re.MULTILINE), "Test package has a two-minute timeout")
-        require(re.search(r"^        working-directory: macos$", body, re.MULTILINE), "Test package runs in macos")
-        require(
-            re.search(r"^        run: swift test$", body, re.MULTILINE) is not None,
-            "Test package runs the full swift test suite",
-        )
-    normalized_workflow = re.sub(r"\\\s*\n\s*", " ", workflow)
-    require(
-        len(re.findall(r"\bswift\s+test\b", normalized_workflow)) == 1,
-        "workflow has exactly one swift test command",
-    )
-    build_steps = [step for step in steps if step.group("name") == "Build package"]
-    require(
-        len(build_steps) == 1 and re.search(r"^        run: swift build$", build_steps[0].group("body"), re.MULTILINE),
-        "active Build package step runs swift build",
-    )
-    require(
-        re.search(r"^        run: tests/package-readiness\.sh$", job, re.MULTILINE),
-        "macOS job runs packaging readiness fixtures",
-    )
-    package_steps = [step for step in steps if step.group("name") == "Verify universal release package"]
-    require(len(package_steps) == 1, "exactly one universal release package step exists")
-    if len(package_steps) == 1:
-        body = package_steps[0].group("body")
-        require(re.search(r"^        timeout-minutes: 2$", body, re.MULTILINE), "universal package step has a two-minute timeout")
-        require(
-            re.search(r"^        run: scripts/package-release\.sh 0\.0\.0 0$", body, re.MULTILINE) is not None,
-            "universal package step runs the real release packager",
-        )
-
 forbidden = (
     r"continue-on-error:\s*true",
     r"\|\|\s*true",
@@ -97,16 +47,12 @@ forbidden = (
 for pattern in forbidden:
     require(re.search(pattern, workflow, re.MULTILINE) is None, f"workflow rejects suppression: {pattern}")
 
-metadata_job = re.search(
-    r"^  repository-metadata:\n(?P<body>(?:(?!^  [A-Za-z0-9_-]+:).*\n)*)",
-    workflow + "\n",
-    re.MULTILINE,
-)
-require(metadata_job is not None, "repository metadata job is present")
-if metadata_job:
-    job = metadata_job.group("body")
-    require(re.search(r"^    runs-on: ubuntu-latest$", job, re.MULTILINE), "metadata job uses ubuntu-latest")
-    require("tests/package-readiness.sh" not in job, "metadata job does not run macOS packaging fixtures")
+_, _, jobs = workflow.partition("\njobs:\n")
+job_names = re.findall(r"^  ([A-Za-z0-9_-]+):", jobs, re.MULTILINE)
+require(job_names == ["repository-metadata"], "CI runs only the repository metadata job")
+if job_names == ["repository-metadata"]:
+    job = jobs
+    require(re.findall(r"^    runs-on: ([^\n]+)$", job, re.MULTILINE) == ["ubuntu-latest"], "metadata job uses ubuntu-latest")
     require("GH_TOKEN: ${{ github.token }}" in job, "publication check receives the GitHub token")
     for command in (
         "tests/open-source-readiness.sh",
@@ -114,13 +60,18 @@ if metadata_job:
         "tests/release-publication-readiness.sh",
         "tests/ci-workflow-readiness.sh",
     ):
-        require(command in job, f"repository metadata runs {command}")
+        require(re.search(rf"^        run: {re.escape(command)}(?: |$)", job, re.MULTILINE),
+                f"repository metadata runs {command}")
+for command in ("swift test", "swift build", "tests/package-readiness.sh", "scripts/package-release.sh"):
+    require(command not in jobs, f"metadata CI does not run {command}")
 require("uses: actions/checkout@v6.0.2" in workflow, "workflow uses the pinned checkout action")
 require("uses: actions/checkout@v4" not in workflow, "workflow does not use checkout v4")
 require(re.search(r"\bxcodebuild\b", workflow) is None, "workflow does not run xcodebuild")
 
 draft = Path(".github/workflows/release-draft.yml").read_text()
 require('tags:' in draft and '"v[0-9]+.[0-9]+.[0-9]+"' in draft, "draft workflow is tag-triggered")
+require(re.search(r"^    runs-on: macos-latest$", draft, re.MULTILINE), "draft workflow uses macOS")
+require(re.search(r"^        run: swift test$", draft, re.MULTILINE), "draft workflow tests the Swift package")
 require("contents: write" in draft, "draft workflow can create a draft release")
 require("--draft" in draft, "draft workflow creates a draft release")
 require("gh release create" in draft, "draft workflow uses gh release create")

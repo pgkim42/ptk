@@ -61,10 +61,10 @@ ID 서명, notarization, App Store 배포, Sparkle, 업데이트 서버를 사�
 
 ## 프로젝트 상태
 
-- CI는 Swift package tests, Swift build, release readiness, repository
-  readiness checks를 실행합니다. 나중에 버전 태그를 올리면 unsigned
-  산출물이 draft GitHub Release에만 올라가고 공개되지 않습니다.
-  지금 `0.1.0` 준비 제목에 태그를 붙이라는 뜻은 아닙니다.
+- 푸시와 PR의 CI는 Ubuntu에서 저장소와 릴리스 메타데이터를 확인합니다.
+  PR을 열기 전 Swift 검사는 로컬 macOS에서 실행합니다. 별도의 버전 태그
+  워크플로는 macOS에서 Swift 테스트를 실행하고 서명하지 않은 산출물을
+  GitHub Release 초안에 올립니다. 현재 `0.1.0`은 배포 준비 중입니다.
 - `CONTRIBUTING.md`에는 검증 명령과 프로세스 종료 안전 경계가 적혀 있습니다.
 - `SECURITY.md`는 비공개 제보와 머신별 정보 취급 기준을 다룹니다.
 - `docs/roadmap.md`는 릴리스 준비와 유지 관리 우선순위를 추적합니다.

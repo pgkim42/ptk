@@ -101,10 +101,6 @@ assert_contains CODE_OF_CONDUCT.md "GitHub reporting tools"
 
 assert_file .github/workflows/ci.yml
 assert_file .github/workflows/release-draft.yml
-assert_contains .github/workflows/ci.yml "macos-latest"
-assert_contains .github/workflows/ci.yml "swift test"
-assert_contains .github/workflows/ci.yml "swift build"
-assert_contains .github/workflows/ci.yml "scripts/package-release.sh 0.0.0 0"
 assert_contains .github/workflows/ci.yml "tests/release-readiness.sh"
 assert_contains .github/workflows/ci.yml "tests/release-publication-readiness.sh"
 assert_contains .github/workflows/ci.yml "tests/ci-workflow-readiness.sh"

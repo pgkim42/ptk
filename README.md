@@ -55,10 +55,10 @@ update server yet.
 
 ## Project Health
 
-- CI runs Swift package tests, Swift build, release readiness, and repository
-  readiness checks. Pushing a version tag later packages unsigned artifacts
-  onto a draft GitHub Release; it does not publish that release or imply
-  that `0.1.0` is ready to ship.
+- Push and pull request CI checks repository and release metadata on Ubuntu.
+  Run Swift checks locally on macOS before opening a pull request. The separate
+  version-tag workflow tests Swift on macOS and uploads unsigned artifacts to
+  a draft GitHub Release without publishing it. `0.1.0` is not ready to ship.
 - `CONTRIBUTING.md` documents verification commands and the process-termination
   safety boundary.
 - `SECURITY.md` covers private reporting and safe handling of machine-specific
