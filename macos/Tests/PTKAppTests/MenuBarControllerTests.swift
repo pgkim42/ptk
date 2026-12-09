@@ -31,6 +31,56 @@ import Testing
         #expect(controller.viewModel.serviceStatuses.map(\.name) == ["Docker"])
     }
 
+    @Test(arguments: [true, false])
+    func timerRefreshesFastMonitorWhileOtherMonitorIsStillRunning(holdServices: Bool) async throws {
+        let blocked = DispatchSemaphore(value: 0)
+        let portCalls = LockedBox(0)
+        let serviceCalls = LockedBox(0)
+        let settings = AppSettings(store: InMemorySettingsStore())
+        settings.watchedPortsExpression = "3000"
+        let controller = MenuBarController(
+            settings: settings,
+            portScanWorker: { _ in
+                portCalls.withValue { $0 += 1 }
+                let sample = portCalls.value
+                if !holdServices && sample == 1 { blocked.wait() }
+                return [PortStatus(port: 3000, isOpen: true, pid: sample, processName: "node", startTime: fixtureStartTime)]
+            },
+            serviceSnapshotWorker: { _ in
+                serviceCalls.withValue { $0 += 1 }
+                let sample = serviceCalls.value
+                if holdServices && sample == 1 { blocked.wait() }
+                return ServiceSnapshot(statuses: [ServiceStatus(name: "Docker", detail: "\(sample)", state: .running)])
+            }
+        )
+        defer {
+            blocked.signal()
+            controller.stop()
+        }
+        let selector = NSSelectorFromString("timerFired:")
+        try #require(controller.responds(to: selector))
+        let tick = Timer(timeInterval: 1, repeats: false) { _ in }
+        let slowCalls = holdServices ? serviceCalls : portCalls
+        func fastResult() -> Int? {
+            if holdServices { return controller.viewModel.openPorts.first?.pid }
+            return controller.viewModel.serviceStatuses.first.flatMap { Int($0.detail) }
+        }
+        controller.performRefresh()
+        try #require(await eventually { slowCalls.value == 1 && fastResult() == 1 })
+
+        for expected in 2...3 {
+            _ = controller.perform(selector, with: tick)
+            #expect(await eventually(timeout: 0.25) { fastResult() == expected })
+        }
+
+        #expect(slowCalls.value == 1)
+        blocked.signal()
+        #expect(await eventually {
+            if holdServices { return controller.viewModel.serviceStatuses.first?.detail == "1" }
+            return controller.viewModel.openPorts.first?.pid == 1
+        })
+    }
+
     @Test func newerGenerationPublishesBeforeStaleGenerationWithoutRegression() {
         let settings = AppSettings(store: InMemorySettingsStore())
         settings.watchedPortsExpression = "3000"

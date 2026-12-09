@@ -86,132 +86,13 @@ private final class UnavailableNotificationClient:
     }
 }
 @MainActor
-private final class RefreshState {
-    enum Branch: Hashable {
-        case port
-        case service
-    }
-
-    struct Request {
-        let generation: Int
-        let completion: @MainActor () -> Void
-    }
-
-    struct Active {
-        let request: Request
-        let watchedPorts: Set<UInt16>
-        let watchedEpoch: UInt64
-        var pendingBranches: Set<Branch>
-        var portTask: Task<Void, Never>?
-        var serviceTask: Task<Void, Never>?
-    }
-
-    enum Effect {
-        case start(Request)
-        case complete(Request)
-        case cancel(Task<Void, Never>)
-    }
-
-    private(set) var newestRequestedGeneration: Int?
-    private(set) var activeRefreshes: [Int: Active] = [:]
-    private(set) var pendingRefresh: Request?
-    private var startAuthorizations: [Int: Request] = [:]
-    private var nextGeneration = 0
-
-    func request(completion: @escaping @MainActor () -> Void) -> [Effect] {
-        nextGeneration += 1
-        let request = Request(generation: nextGeneration, completion: completion)
-        newestRequestedGeneration = request.generation
-        guard activeRefreshes.count >= 2 else {
-            startAuthorizations[request.generation] = request
-            return [.start(request)]
-        }
-
-        let replaced = pendingRefresh
-        pendingRefresh = request
-        return replaced.map { [.complete($0)] } ?? []
-    }
-
-    func beginActive(generation: Int, watchedPorts: Set<UInt16>, watchedEpoch: UInt64) -> Bool {
-        guard let request = startAuthorizations.removeValue(forKey: generation),
-              activeRefreshes.count < 2 else { return false }
-        activeRefreshes[generation] = Active(
-            request: request,
-            watchedPorts: watchedPorts,
-            watchedEpoch: watchedEpoch,
-            pendingBranches: [.port, .service],
-            portTask: nil,
-            serviceTask: nil
-        )
-        return true
-    }
-
-    func attachTask(_ task: Task<Void, Never>, branch: Branch, generation: Int) -> [Effect] {
-        guard var refresh = activeRefreshes[generation],
-              refresh.pendingBranches.contains(branch) else { return [.cancel(task)] }
-        switch branch {
-        case .port: refresh.portTask = task
-        case .service: refresh.serviceTask = task
-        }
-        activeRefreshes[generation] = refresh
-        return []
-    }
-
-    func claimBranch(generation: Int, branch: Branch) -> Active? {
-        guard let refresh = activeRefreshes[generation],
-              refresh.pendingBranches.contains(branch) else { return nil }
-        return refresh
-    }
-
-    func settleBranch(generation: Int, branch: Branch) -> [Effect] {
-        guard var refresh = activeRefreshes[generation],
-              refresh.pendingBranches.remove(branch) != nil else { return [] }
-        switch branch {
-        case .port: refresh.portTask = nil
-        case .service: refresh.serviceTask = nil
-        }
-        guard refresh.pendingBranches.isEmpty else {
-            activeRefreshes[generation] = refresh
-            return []
-        }
-
-        activeRefreshes.removeValue(forKey: generation)
-        var effects: [Effect] = [.complete(refresh.request)]
-        if activeRefreshes.count < 2, let promoted = pendingRefresh {
-            pendingRefresh = nil
-            startAuthorizations[promoted.generation] = promoted
-            effects.append(.start(promoted))
-        }
-        return effects
-    }
-
-    func stop() -> [Effect] {
-        let tasks = activeRefreshes.values
-            .flatMap { [$0.portTask, $0.serviceTask] }
-            .compactMap { $0 }
-        newestRequestedGeneration = nil
-        pendingRefresh = nil
-        startAuthorizations.removeAll()
-        activeRefreshes.removeAll()
-        return tasks.map(Effect.cancel)
-    }
-
-    var isRefreshing: Bool {
-        guard let newestRequestedGeneration else { return false }
-        if pendingRefresh?.generation == newestRequestedGeneration { return true }
-        return activeRefreshes[newestRequestedGeneration]?.pendingBranches.isEmpty == false
-    }
-
-}
-
-@MainActor
 final class MenuBarController: NSObject {
     private let settings: AppSettings
     private let parser: PortRangeParser
     private let portScanWorker: PortScanWorker
     private let serviceSnapshotWorker: ServiceSnapshotWorker
     private let killWorker: KillWorker
-    private var refreshScheduler: RefreshScheduler?
+    private var refreshSchedulers: [RefreshScheduler] = []
     private var statusItem: NSStatusItem?
     private var refreshTimer: Timer?
     private(set) lazy var viewModel: PortMonitorViewModel = makeViewModel()
@@ -224,7 +105,8 @@ final class MenuBarController: NSObject {
     private var recentPortChanges: [PortChange] = []
     private var portErrorMessage: String?
     private var serviceErrorMessage: String?
-    private let refreshState = RefreshState()
+    private let portRefreshState = RefreshState()
+    private let serviceRefreshState = RefreshState()
     private var isStopped = false
     private var killTask: Task<String?, Never>?
     private var activeKillID: UUID?
@@ -248,31 +130,36 @@ final class MenuBarController: NSObject {
     }
 
     var newestRequestedGenerationForTesting: Int? {
-        refreshState.newestRequestedGeneration
+        portRefreshState.newestRequestedGeneration
     }
 
     var activeGenerationsForTesting: [Int] {
-        refreshState.activeRefreshes.keys.sorted()
+        portRefreshState.activeRefreshes.keys.sorted()
     }
 
     var pendingGenerationForTesting: Int? {
-        refreshState.pendingRefresh?.generation
+        portRefreshState.pendingRefresh?.generation
     }
 
     func settlePortForTesting(generation: Int, statuses: [PortStatus]) {
-        settlePortBranch(generation: generation, statuses: statuses)
+        settlePortRefresh(PortChangeNotificationSnapshot(
+            generation: UInt64(generation),
+            watchedEpoch: watchedEpoch,
+            watchedPorts: Set((try? parser.parse(settings.watchedPortsExpression)) ?? []),
+            statuses: statuses
+        ))
     }
 
     func settlePortErrorForTesting(generation: Int, errorMessage: String) {
-        settlePortBranch(generation: generation, errorMessage: errorMessage)
+        failPortRefresh(generation: generation, errorMessage: errorMessage)
     }
 
     func settleServiceForTesting(generation: Int, snapshot: ServiceSnapshot) {
-        settleServiceBranch(generation: generation, snapshot: snapshot)
+        settleServiceRefresh(generation: generation, snapshot: snapshot)
     }
 
     func settleServiceErrorForTesting(generation: Int, errorMessage: String) {
-        settleServiceBranch(generation: generation, errorMessage: errorMessage)
+        failServiceRefresh(generation: generation, errorMessage: errorMessage)
     }
 
     init(
@@ -330,13 +217,23 @@ final class MenuBarController: NSObject {
         self.notificationResponseHandler = notificationResponseHandler
 
         super.init()
-        self.refreshScheduler = RefreshScheduler(interval: settings.refreshInterval) { [weak self] trigger, completion in
-            guard let self else {
-                completion()
-                return
+        refreshSchedulers = [
+            RefreshScheduler(interval: settings.refreshInterval) { [weak self] trigger, completion in
+                guard let self else { return completion() }
+                self.lastRefreshTriggerForTesting = trigger
+                if let request = self.portRefreshState.request(completion: completion) {
+                    self.startPortRefresh(request)
+                }
+                self.updateRefreshProgress()
+            },
+            RefreshScheduler(interval: settings.refreshInterval) { [weak self] _, completion in
+                guard let self else { return completion() }
+                if let request = self.serviceRefreshState.request(completion: completion) {
+                    self.startServiceRefresh(request)
+                }
+                self.updateRefreshProgress()
             }
-            self.performRefresh(trigger: trigger, completion: completion)
-        }
+        ]
     }
 
     var isPanelVisible: Bool {
@@ -373,7 +270,7 @@ final class MenuBarController: NSObject {
         Task { [weak notificationCoordinator] in
             await notificationCoordinator?.refreshPermissionStatus()
         }
-        refreshScheduler?.triggerStartupRefresh()
+        triggerRefresh(.startup)
         scheduleRefreshTimer()
 
         if showPanelOnLaunch {
@@ -384,8 +281,9 @@ final class MenuBarController: NSObject {
     func stop() {
         guard !isStopped else { return }
         isStopped = true
-        consume(refreshState.stop())
-        refreshScheduler?.stop()
+        refreshSchedulers.forEach { $0.stop() }
+        portRefreshState.stop()
+        serviceRefreshState.stop()
         killTask?.cancel()
         killTask = nil
         activeKillID = nil
@@ -455,10 +353,10 @@ final class MenuBarController: NSObject {
             settings: settings,
             parser: parser,
             onRefresh: { [weak self] in
-                self?.refreshScheduler?.triggerManualRefresh()
+                self?.triggerRefresh(.manual)
             },
             onSettingsRefresh: { [weak self] in
-                self?.refreshScheduler?.triggerSettingsRefresh()
+                self?.triggerRefresh(.settings)
             },
             onKill: { [weak self] target in
                 guard let operation = self?.beginKill(target) else { return .invalidated }
@@ -467,10 +365,10 @@ final class MenuBarController: NSObject {
                 return self.finishKill(operationID: operation.id, errorMessage: errorMessage)
             },
             onKillSettled: { [weak self] in
-                self?.refreshScheduler?.triggerKillRefresh()
+                self?.triggerRefresh(.kill)
             },
             onIntervalChange: { [weak self] interval in
-                self?.refreshScheduler?.changeInterval(to: interval)
+                self?.refreshSchedulers.forEach { $0.changeInterval(to: interval) }
                 self?.applyCurrentPanelCadence()
             },
             onOpenLocalhost: { url in
@@ -634,7 +532,7 @@ final class MenuBarController: NSObject {
         refreshCadence = .normal
         scheduleRefreshTimer()
         if triggerRefresh {
-            refreshScheduler?.triggerManualRefresh()
+            self.triggerRefresh(.manual)
         }
     }
 
@@ -644,163 +542,130 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func timerFired(_ timer: Timer) {
-        refreshScheduler?.triggerTimerRefresh()
+        triggerRefresh(.timer)
     }
 
     func performRefresh() {
-        refreshScheduler?.triggerManualRefresh()
+        triggerRefresh(.manual)
     }
 
-    private func performRefresh(
-        trigger: RefreshTrigger,
-        completion: @escaping @MainActor () -> Void
-    ) {
-        guard !isStopped else {
-            completion()
-            return
-        }
-
-        consume(refreshState.request(completion: completion))
-        lastRefreshTriggerForTesting = trigger
-        updateRefreshProgress()
-    }
-
-    private func consume(_ effects: [RefreshState.Effect]) {
-        for effect in effects {
-            switch effect {
-            case let .complete(request):
-                request.completion()
-            case let .start(request):
-                startRefresh(request)
-            case let .cancel(task):
-                task.cancel()
+    private func triggerRefresh(_ trigger: RefreshTrigger) {
+        for scheduler in refreshSchedulers {
+            switch trigger {
+            case .startup: scheduler.triggerStartupRefresh()
+            case .timer: scheduler.triggerTimerRefresh()
+            case .manual: scheduler.triggerManualRefresh()
+            case .settings: scheduler.triggerSettingsRefresh()
+            case .kill: scheduler.triggerKillRefresh()
             }
         }
     }
 
-    private func startRefresh(_ request: RefreshState.Request) {
-        guard !isStopped else { return }
-
-        let expression = settings.watchedPortsExpression
-        let parsedPorts: [UInt16]?
-        let portConfigurationError: String?
-        do {
-            parsedPorts = try parser.parse(expression)
-            portConfigurationError = nil
-        } catch {
-            parsedPorts = nil
-            portConfigurationError = "포트 설정 오류: \(error)"
-        }
-
-        guard refreshState.beginActive(
-            generation: request.generation,
-            watchedPorts: Set(parsedPorts ?? []),
-            watchedEpoch: watchedEpoch
-        ) else { return }
-        updateRefreshProgress()
-
+    private func startPortRefresh(_ request: RefreshState.Request) {
         let generation = request.generation
-        let customEndpoints = settings.customServiceEndpoints
-        let serviceSnapshotWorker = serviceSnapshotWorker
-        let serviceTask = Task.detached(priority: .utility) { [weak self, customEndpoints, serviceSnapshotWorker] in
-            guard self != nil, !Task.isCancelled else { return }
-            do {
-                let snapshot = try serviceSnapshotWorker(customEndpoints)
-                await self?.settleServiceBranch(generation: generation, snapshot: snapshot)
-            } catch {
-                await self?.settleServiceBranch(generation: generation, errorMessage: "\(error)")
-            }
-        }
-        setTask(serviceTask, branch: .service, generation: generation)
-
-        guard let ports = parsedPorts else {
-            settlePortBranch(
-                generation: generation,
-                errorMessage: portConfigurationError ?? "포트 설정 오류"
-            )
+        let ports: [UInt16]
+        do {
+            ports = try parser.parse(settings.watchedPortsExpression)
+        } catch {
+            failPortRefresh(generation: generation, errorMessage: "포트 설정 오류: \(error)")
             return
         }
 
+        let watchedEpoch = watchedEpoch
         let portScanWorker = portScanWorker
-        let portTask = Task.detached(priority: .utility) { [weak self, ports, portScanWorker] in
+        let task = Task.detached(priority: .utility) { [weak self] in
             guard self != nil, !Task.isCancelled else { return }
             do {
                 let statuses = try portScanWorker(ports)
-                await self?.settlePortBranch(generation: generation, statuses: statuses)
-            } catch {
-                await self?.settlePortBranch(generation: generation, errorMessage: "\(error)")
-            }
-        }
-        setTask(portTask, branch: .port, generation: generation)
-    }
-
-    private func setTask(
-        _ task: Task<Void, Never>,
-        branch: RefreshState.Branch,
-        generation: Int
-    ) {
-        consume(refreshState.attachTask(task, branch: branch, generation: generation))
-    }
-
-    private func settlePortBranch(generation: Int, statuses: [PortStatus]) {
-        guard let refresh = refreshState.claimBranch(generation: generation, branch: .port) else { return }
-        if canPublish(generation: generation) {
-            trackPortChanges(statuses)
-            self.statuses = statuses
-            portErrorMessage = statuses.compactMap(\.message).first
-            updateViewModel()
-            if refresh.watchedEpoch == watchedEpoch {
-                notificationCoordinator.accept(PortChangeNotificationSnapshot(
+                await self?.settlePortRefresh(PortChangeNotificationSnapshot(
                     generation: UInt64(generation),
-                    watchedEpoch: refresh.watchedEpoch,
-                    watchedPorts: refresh.watchedPorts,
+                    watchedEpoch: watchedEpoch,
+                    watchedPorts: Set(ports),
                     statuses: statuses
                 ))
+            } catch {
+                await self?.failPortRefresh(generation: generation, errorMessage: "\(error)")
             }
         }
-        settle(generation: generation, branch: .port)
+        portRefreshState.attachTask(task, to: request)
     }
 
-    private func settlePortBranch(generation: Int, errorMessage: String) {
-        guard refreshState.claimBranch(generation: generation, branch: .port) != nil else { return }
-        if canPublish(generation: generation) {
+    private func startServiceRefresh(_ request: RefreshState.Request) {
+        let generation = request.generation
+        let customEndpoints = settings.customServiceEndpoints
+        let serviceSnapshotWorker = serviceSnapshotWorker
+        let task = Task.detached(priority: .utility) { [weak self] in
+            guard self != nil, !Task.isCancelled else { return }
+            do {
+                let snapshot = try serviceSnapshotWorker(customEndpoints)
+                await self?.settleServiceRefresh(generation: generation, snapshot: snapshot)
+            } catch {
+                await self?.failServiceRefresh(generation: generation, errorMessage: "\(error)")
+            }
+        }
+        serviceRefreshState.attachTask(task, to: request)
+    }
+
+    private func settlePortRefresh(_ snapshot: PortChangeNotificationSnapshot) {
+        let generation = Int(snapshot.generation)
+        guard portRefreshState.activeRefreshes[generation] != nil else { return }
+        if portRefreshState.newestRequestedGeneration == generation {
+            trackPortChanges(snapshot.statuses)
+            statuses = snapshot.statuses
+            portErrorMessage = snapshot.statuses.compactMap(\.message).first
+            updateViewModel()
+            if snapshot.watchedEpoch == watchedEpoch {
+                notificationCoordinator.accept(snapshot)
+            }
+        }
+        finishPortRefresh(generation: generation)
+    }
+
+    private func failPortRefresh(generation: Int, errorMessage: String) {
+        guard portRefreshState.activeRefreshes[generation] != nil else { return }
+        if portRefreshState.newestRequestedGeneration == generation {
             portErrorMessage = errorMessage
             updateViewModel()
         }
-        settle(generation: generation, branch: .port)
+        finishPortRefresh(generation: generation)
     }
 
-    private func settleServiceBranch(generation: Int, snapshot: ServiceSnapshot) {
-        guard refreshState.claimBranch(generation: generation, branch: .service) != nil else { return }
-        if canPublish(generation: generation) {
+    private func settleServiceRefresh(generation: Int, snapshot: ServiceSnapshot) {
+        guard serviceRefreshState.activeRefreshes[generation] != nil else { return }
+        if serviceRefreshState.newestRequestedGeneration == generation {
             serviceStatuses = snapshot.statuses
             dockerContainerRows = snapshot.dockerContainerRows
             serviceErrorMessage = nil
             updateViewModel()
         }
-        settle(generation: generation, branch: .service)
+        finishServiceRefresh(generation: generation)
     }
 
-    private func settleServiceBranch(generation: Int, errorMessage: String) {
-        guard refreshState.claimBranch(generation: generation, branch: .service) != nil else { return }
-        if canPublish(generation: generation) {
+    private func failServiceRefresh(generation: Int, errorMessage: String) {
+        guard serviceRefreshState.activeRefreshes[generation] != nil else { return }
+        if serviceRefreshState.newestRequestedGeneration == generation {
             serviceErrorMessage = errorMessage
             updateViewModel()
         }
-        settle(generation: generation, branch: .service)
+        finishServiceRefresh(generation: generation)
     }
 
-    private func canPublish(generation: Int) -> Bool {
-        !isStopped && refreshState.newestRequestedGeneration == generation
+    private func finishPortRefresh(generation: Int) {
+        if let request = portRefreshState.finish(generation: generation) {
+            startPortRefresh(request)
+        }
+        updateRefreshProgress()
     }
 
-    private func settle(generation: Int, branch: RefreshState.Branch) {
-        consume(refreshState.settleBranch(generation: generation, branch: branch))
+    private func finishServiceRefresh(generation: Int) {
+        if let request = serviceRefreshState.finish(generation: generation) {
+            startServiceRefresh(request)
+        }
         updateRefreshProgress()
     }
 
     private func updateRefreshProgress() {
-        viewModel.isRefreshing = refreshState.isRefreshing
+        viewModel.isRefreshing = portRefreshState.isRefreshing || serviceRefreshState.isRefreshing
     }
 
     private func beginKill(_ target: KillTarget) -> KillOperation? {
