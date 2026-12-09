@@ -57,6 +57,47 @@ struct PortChangeNotificationCoordinatorTests {
         #expect(harness.delivery.candidates.map(\.kind) == [.opened])
     }
 
+    @Test(arguments: [true, false])
+    func deliveryCompletionKeepsCooldownOnlyForContinuouslyWatchedPort(removedDuringDelivery: Bool) async {
+        let harness = NotificationHarness()
+        let coordinator = harness.coordinator(watched: [3000, 3001])
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        harness.delivery.beforeCompletion = {
+            start.finish()
+            for await _ in released {}
+        }
+        defer { release.finish() }
+        let open = verified(3000, 1, "node")
+        func accept(_ generation: UInt64, _ status: PortStatus) {
+            coordinator.accept(harness.snapshot(
+                generation,
+                epoch: coordinator.watchedEpoch,
+                watched: coordinator.watchedPorts,
+                [status]
+            ))
+        }
+        accept(1, closed(3000))
+        accept(2, open)
+        for await _ in started {}
+
+        if removedDuringDelivery {
+            coordinator.commitWatchedPorts([])
+        }
+        coordinator.commitWatchedPorts([3000])
+        harness.permission.status = .denied
+        accept(3, closed(3000))
+        release.finish()
+        await coordinator.waitForDrainIdle()
+
+        harness.permission.status = .authorized
+        harness.clock.time = 1
+        accept(4, open)
+        await coordinator.waitForDrainIdle()
+
+        #expect(harness.delivery.candidates.map(\.kind) == (removedDuringDelivery ? [.opened, .opened] : [.opened]))
+    }
+
     @Test func deliveryPreservesPortOrderAndContinuesAfterFailure() async {
         let harness = NotificationHarness()
         harness.delivery.failuresRemaining = 1
@@ -220,12 +261,17 @@ private final class NotificationDeliverySpy: PortChangeNotificationDelivering {
     var attempts: [PortChangeNotificationCandidate] = []
     var candidates: [PortChangeNotificationCandidate] = []
     var failuresRemaining = 0
+    var beforeCompletion: (@MainActor () async -> Void)?
 
     func deliver(_ candidate: PortChangeNotificationCandidate) async throws {
         attempts.append(candidate)
         if failuresRemaining > 0 {
             failuresRemaining -= 1
             throw NotificationTestError.failed
+        }
+        if let beforeCompletion {
+            self.beforeCompletion = nil
+            await beforeCompletion()
         }
         candidates.append(candidate)
     }

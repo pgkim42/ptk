@@ -129,6 +129,7 @@ public final class PortChangeNotificationCoordinator {
     private var lastDelivered: [UInt16: (kind: PortChangeKind, time: TimeInterval)] = [:]
     private var queue: [QueuedCandidate] = []
     private var isDraining = false
+    private var pendingCooldownPort: UInt16?
     private var drainIdleWaiters: [CheckedContinuation<Void, Never>] = []
     private var permissionRequest: PermissionRequest?
     private var permissionRequestOwnershipEpoch: UInt64 = 0
@@ -167,6 +168,9 @@ public final class PortChangeNotificationCoordinator {
         for port in removed {
             baselines.removeValue(forKey: port)
             lastDelivered.removeValue(forKey: port)
+        }
+        if let pendingCooldownPort, removed.contains(pendingCooldownPort) {
+            self.pendingCooldownPort = nil
         }
         watchedPorts = ports
         watchedEpoch &+= 1
@@ -362,20 +366,26 @@ public final class PortChangeNotificationCoordinator {
 
             let delivery = self.delivery
             Task { @MainActor [weak self, delivery] in
+                guard self?.isEligible(queued) == true else {
+                    self?.drainNext()
+                    return
+                }
+                let port = queued.candidate.port
+                self?.pendingCooldownPort = port
+                defer {
+                    self?.pendingCooldownPort = nil
+                    self?.drainNext()
+                }
                 do {
                     try await delivery.deliver(queued.candidate)
                 } catch {
-                    self?.drainNext()
                     return
                 }
                 guard let self,
                       self.isRunning,
-                      queued.lifecycleEpoch == self.lifecycleEpoch else {
-                    self?.drainNext()
-                    return
-                }
-                self.lastDelivered[queued.candidate.port] = (queued.candidate.kind, self.clock.monotonicTime)
-                self.drainNext()
+                      queued.lifecycleEpoch == self.lifecycleEpoch,
+                      self.pendingCooldownPort == port else { return }
+                self.lastDelivered[port] = (queued.candidate.kind, self.clock.monotonicTime)
             }
         }
     }
